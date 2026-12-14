@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Any
 
 import pymupdf
 
@@ -27,7 +28,7 @@ __all__ = ["Chapter", "detect_chapters"]
 
 @dataclass
 class Chapter:
-    """A detected chapter in a PDF book."""
+    """A detected chapter in a PDF or EPUB book."""
 
     index: int
     title: str
@@ -38,7 +39,7 @@ class Chapter:
     def page_count(self) -> int:
         return self.end_page - self.start_page + 1
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "index": self.index,
             "title": self.title,
@@ -73,8 +74,11 @@ def detect_chapters(doc: pymupdf.Document) -> list[Chapter]:
         doc: An open PyMuPDF document.
 
     Returns:
-        List of Chapter objects with page boundaries.
+        List of Chapter objects with page boundaries. Empty list for 0-page PDFs.
     """
+    if len(doc) == 0:
+        return []
+
     chapters = _detect_from_toc(doc)
     if chapters:
         return chapters
@@ -121,7 +125,7 @@ def _detect_from_toc(doc: pymupdf.Document) -> list[Chapter]:
     # Sort by page number
     unique_entries.sort(key=lambda x: x[1])
 
-    chapters = []
+    chapters: list[Chapter] = []
     total_pages = len(doc)
 
     for i, (title, start_page) in enumerate(unique_entries):
@@ -171,13 +175,7 @@ def _detect_from_heuristics(doc: pymupdf.Document) -> list[Chapter]:
                     continue
 
                 # Check if this looks like a chapter heading
-                is_heading = False
-
-                # Pattern match
-                for pattern in CHAPTER_PATTERNS:
-                    if pattern.match(text):
-                        is_heading = True
-                        break
+                is_heading = any(pattern.match(text) for pattern in CHAPTER_PATTERNS)
 
                 # Large font heuristic (only if top 40% of page)
                 if not is_heading and max_font_size >= 16 and len(text) < 100:
@@ -197,21 +195,18 @@ def _detect_from_heuristics(doc: pymupdf.Document) -> list[Chapter]:
 
     # Filter out candidates that are too close together (< MIN_CHAPTER_PAGES)
     filtered: list[tuple[str, int]] = [candidates[0]]
-    for title, page in candidates[1:]:
-        if page - filtered[-1][1] >= MIN_CHAPTER_PAGES:
-            filtered.append((title, page))
+    for title, page_idx in candidates[1:]:
+        if page_idx - filtered[-1][1] >= MIN_CHAPTER_PAGES:
+            filtered.append((title, page_idx))
 
     if len(filtered) < 2:
         return []
 
-    chapters = []
+    chapters: list[Chapter] = []
     total_pages = len(doc)
 
     for i, (title, start_page) in enumerate(filtered):
-        if i + 1 < len(filtered):
-            end_page = filtered[i + 1][1] - 1
-        else:
-            end_page = total_pages - 1
+        end_page = filtered[i + 1][1] - 1 if i + 1 < len(filtered) else total_pages - 1
 
         chapters.append(
             Chapter(

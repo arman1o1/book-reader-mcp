@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import Any
 
 import markdown
 import pymupdf
@@ -44,13 +45,15 @@ def split_chapter_to_pdf(
 ) -> Path:
     """Extract a chapter's pages into a separate PDF file."""
     new_doc = pymupdf.open()
-    new_doc.insert_pdf(
-        doc,
-        from_page=chapter.start_page,
-        to_page=chapter.end_page,
-    )
-    new_doc.save(str(output_path))
-    new_doc.close()
+    try:
+        new_doc.insert_pdf(
+            doc,
+            from_page=chapter.start_page,
+            to_page=chapter.end_page,
+        )
+        new_doc.save(str(output_path))
+    finally:
+        new_doc.close()
     return output_path
 
 
@@ -59,13 +62,13 @@ def extract_chapter_images(
     chapter: Chapter,
     output_dir: Path,
     chapter_prefix: str,
-) -> list[dict]:
-    """Extract images from a chapter's pages and save as PNGs.
+) -> list[dict[str, Any]]:
+    """Extract images from a chapter's pages and save as image files.
 
-    Returns list of dicts with image metadata: page, path, size, index.
+    Returns dicts with image metadata: page, path, size_kb, width, height, index.
     Only extracts images larger than 5KB (skips tiny icons/decorations).
     """
-    images_info = []
+    images_info: list[dict[str, Any]] = []
     img_counter = 0
     images_dir = output_dir / "images"
     images_dir.mkdir(exist_ok=True)
@@ -91,17 +94,18 @@ def extract_chapter_images(
             img_filename = f"{chapter_prefix}_img_{img_counter:02d}.{ext}"
             img_path = images_dir / img_filename
 
-            with open(img_path, "wb") as f:
-                f.write(image_bytes)
+            img_path.write_bytes(image_bytes)
 
-            images_info.append({
-                "index": img_counter,
-                "page": page_num + 1,
-                "path": str(img_path),
-                "size_kb": round(len(image_bytes) / 1024, 1),
-                "width": base_image.get("width", 0),
-                "height": base_image.get("height", 0),
-            })
+            images_info.append(
+                {
+                    "index": img_counter,
+                    "page": page_num + 1,
+                    "path": str(img_path),
+                    "size_kb": round(len(image_bytes) / 1024, 1),
+                    "width": base_image.get("width", 0),
+                    "height": base_image.get("height", 0),
+                }
+            )
 
     return images_info
 
@@ -109,27 +113,25 @@ def extract_chapter_images(
 def extract_chapter_text(
     doc: pymupdf.Document,
     chapter: Chapter,
-    images_info: list[dict] | None = None,
+    images_info: list[dict[str, Any]] | None = None,
 ) -> str:
     """Extract all text from a chapter's page range.
 
     If images_info is provided, injects [IMAGE] markers into the text
     at the pages where images appear so the LLM knows they exist.
     """
-    # Group images by page for insertion
-    images_by_page: dict[int, list[dict]] = {}
+    images_by_page: dict[int, list[dict[str, Any]]] = {}
     if images_info:
         for img in images_info:
             images_by_page.setdefault(img["page"], []).append(img)
 
-    texts = []
+    texts: list[str] = []
     for page_num in range(chapter.start_page, chapter.end_page + 1):
         page = doc[page_num]
-        text = page.get_text("text")
+        text = str(page.get_text("text"))
         if text.strip():
             page_text = f"--- Page {page_num + 1} ---\n{text}"
 
-            # Append image markers for this page
             page_images = images_by_page.get(page_num + 1, [])
             for img in page_images:
                 page_text += (
@@ -146,7 +148,6 @@ def extract_chapter_text(
 # PDF summary generation via markdown -> HTML -> xhtml2pdf
 # ---------------------------------------------------------------------------
 
-# CSS stylesheet for rendered PDFs
 _PDF_CSS = """
 @page {
     size: A4;
@@ -300,7 +301,6 @@ blockquote {
 }
 """
 
-# Markdown extensions to enable
 _MD_EXTENSIONS = [
     "tables",
     "fenced_code",
@@ -310,7 +310,7 @@ _MD_EXTENSIONS = [
     "sane_lists",
 ]
 
-_MD_EXTENSION_CONFIGS = {
+_MD_EXTENSION_CONFIGS: dict[str, dict[str, Any]] = {
     "codehilite": {
         "css_class": "code",
         "noclasses": True,
@@ -333,8 +333,7 @@ def _html_to_pdf(html: str, output_path: Path) -> Path:
         pisa_status = pisa.CreatePDF(html, dest=f)
     if pisa_status.err:
         raise RuntimeError(
-            f"xhtml2pdf failed with {pisa_status.err} error(s) "
-            f"generating {output_path}"
+            f"xhtml2pdf failed with {pisa_status.err} error(s) generating {output_path}"
         )
     return output_path
 
@@ -404,12 +403,12 @@ def _escape_html(text: str) -> str:
     )
 
 
-def get_book_metadata(doc: pymupdf.Document, pdf_path: Path) -> dict:
+def get_book_metadata(doc: pymupdf.Document, pdf_path: Path) -> dict[str, Any]:
     """Extract book metadata from PDF."""
     metadata = doc.metadata or {}
     return {
         "title": metadata.get("title", "") or pdf_path.stem,
-        "author": metadata.get("author", "Unknown"),
+        "author": metadata.get("author", "") or "Unknown",
         "subject": metadata.get("subject", ""),
         "total_pages": len(doc),
         "file_name": pdf_path.name,
